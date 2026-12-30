@@ -1,0 +1,227 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Project: Grand Pocket Town (grand-pocket-town)
+    //
+    // Collection: users
+    // Document ID: {uid} (matches Firebase Auth UID)
+    // Fields:
+    //   - uid: string (required, immutable, must equal document {uid})
+    //   - username: string (required, 3..20 chars)
+    //   - usernameLower: string (required, 3..20 chars, lowercase)
+    //   - authProvider: string (required, one of ['apple', 'google', 'email'])
+    //   - age: int (required, 13..120)
+    //   - dob: string (required, 10 chars YYYY-MM-DD)
+    //   - createdAt: timestamp (required, immutable)
+    //   - updatedAt: timestamp (required)
+    //   - email: string (optional, 0..320 chars)
+    //   - displayName: string (optional, 0..100 chars)
+    //   - region: string (optional, 0..64 chars)
+    //   - appVersion: string (optional, 0..32 chars)
+    //   - osVersion: string (optional, 0..32 chars)
+    //   - preferredSetting: string (optional, 0..64 chars)
+    //   - totalSessions: int (optional, >= 0)
+    //
+    // Collection: usernames
+    // Document ID: {usernameLower} (3..20 chars, lowercase)
+    // Fields:
+    //   - uid: string (required, immutable, must equal request.auth.uid)
+    //   - createdAt: timestamp (required, immutable)
+    //
+    // Collection: telemetryEvents
+    // Document ID: {eventId} (1..128 chars)
+    // Fields:
+    //   - uid: string (required, must equal request.auth.uid)
+    //   - event: string (required, 1..64 chars)
+    //   - createdAt: timestamp (required)
+    //   - (additional optional telemetry fields, max 20 top-level keys total)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if user owns the resource (for user-owned documents)
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if user is owner based on existing document's uid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length on a required field
+    function validStringLength(data, field, minLen, maxLen) {
+      return data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
+    }
+
+    // Validate optional string (if present, must be string within length)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    // Validate optional non-negative int
+    function isValidOptionalNonNegativeInt(data, field, maxVal) {
+      return !(field in data) ||
+        (data[field] is int &&
+         data[field] >= 0 &&
+         data[field] <= maxVal);
+    }
+
+    // Validate YYYY-MM-DD date string format
+    function isValidDobString(dob) {
+      return dob is string &&
+        dob.size() == 10 &&
+        dob.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      let requiredFields = [
+        'uid',
+        'username',
+        'usernameLower',
+        'authProvider',
+        'age',
+        'dob',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'uid',
+        'username',
+        'usernameLower',
+        'authProvider',
+        'age',
+        'dob',
+        'createdAt',
+        'updatedAt',
+        'email',
+        'displayName',
+        'region',
+        'appVersion',
+        'osVersion',
+        'preferredSetting',
+        'totalSessions'
+      ];
+      let validProviders = ['apple', 'google', 'email'];
+
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        data.uid is string &&
+        data.uid == uid &&
+        validStringLength(data, 'username', 3, 20) &&
+        validStringLength(data, 'usernameLower', 3, 20) &&
+        data.usernameLower == data.usernameLower.lower() &&
+        data.authProvider is string &&
+        data.authProvider in validProviders &&
+        data.age is int &&
+        data.age >= 13 &&
+        data.age <= 120 &&
+        isValidDobString(data.dob) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidOptionalString(data, 'email', 0, 320) &&
+        isValidOptionalString(data, 'displayName', 0, 100) &&
+        isValidOptionalString(data, 'region', 0, 64) &&
+        isValidOptionalString(data, 'appVersion', 0, 32) &&
+        isValidOptionalString(data, 'osVersion', 0, 32) &&
+        isValidOptionalString(data, 'preferredSetting', 0, 64) &&
+        isValidOptionalNonNegativeInt(data, 'totalSessions', 100000000);
+    }
+
+    function isValidUsernameReservation(data, usernameLower) {
+      return usernameLower.size() >= 3 &&
+        usernameLower.size() <= 20 &&
+        usernameLower == usernameLower.lower() &&
+        hasRequiredFields(['uid', 'createdAt']) &&
+        hasOnlyAllowedFields(['uid', 'createdAt']) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTelemetryEvent(data, eventId) {
+      return eventId.size() >= 1 &&
+        eventId.size() <= 128 &&
+        hasRequiredFields(['uid', 'event', 'createdAt']) &&
+        data.keys().size() <= 20 &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        validStringLength(data, 'event', 1, 64) &&
+        data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUser(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+        isValidUser(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt']);
+      allow delete: if isOwner(uid);
+    }
+
+    match /usernames/{usernameLower} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+        !exists(/databases/$(database)/documents/usernames/$(usernameLower)) &&
+        isValidUsernameReservation(request.resource.data, usernameLower);
+      allow update: if false;
+      allow delete: if isDocOwner();
+    }
+
+    match /telemetryEvents/{eventId} {
+      allow read: if false;
+      allow create: if isAuthenticated() &&
+        isValidTelemetryEvent(request.resource.data, eventId);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
